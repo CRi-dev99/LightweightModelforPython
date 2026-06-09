@@ -7,7 +7,7 @@ from python_tutor.prompts import REVIEW_RUBRIC, SYSTEM_PROMPT, build_review_prom
 class PromptTests(unittest.TestCase):
     def test_prompt_contains_code_question_traceback_and_rubric(self) -> None:
         code = "print(missing_name)"
-        analysis = analyze_code(code, run_code=True)
+        analysis = analyze_code(code, run_code=True, executor="subprocess")
         messages = build_review_prompt(code, "Why does this crash?", analysis)
 
         self.assertEqual(messages[0]["role"], "system")

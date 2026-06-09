@@ -1,9 +1,10 @@
-"""Static and optional runtime checks for beginner Python snippets."""
+"""Static and sandboxed runtime checks for beginner Python snippets."""
 
 from __future__ import annotations
 
 import ast
 import builtins
+import os
 import subprocess
 import sys
 import tempfile
@@ -123,7 +124,13 @@ class _BeginnerVisitor(ast.NodeVisitor):
                 self.assigned.add(generator.target.id)
 
 
-def analyze_code(code: str, *, run_code: bool = False, timeout_seconds: float = 2.0) -> AnalysisResult:
+def analyze_code(
+    code: str,
+    *,
+    run_code: bool = False,
+    timeout_seconds: float = 3.0,
+    executor: str | None = None,
+) -> AnalysisResult:
     normalized = textwrap.dedent(code).strip("\n")
     diagnostics: list[Diagnostic] = []
 
@@ -148,7 +155,19 @@ def analyze_code(code: str, *, run_code: bool = False, timeout_seconds: float = 
 
     result = AnalysisResult(syntax_ok=True, diagnostics=diagnostics)
     if run_code and normalized:
-        _run_code_in_subprocess(normalized, result, timeout_seconds=timeout_seconds)
+        selected_executor = (executor or os.getenv("PY_TUTOR_EXECUTOR", "docker")).lower()
+        if selected_executor == "docker":
+            _run_code_in_docker(normalized, result, timeout_seconds=timeout_seconds)
+        elif selected_executor == "subprocess":
+            _run_code_in_subprocess(normalized, result, timeout_seconds=timeout_seconds)
+        else:
+            result.diagnostics.append(
+                Diagnostic(
+                    category="execution-unavailable",
+                    severity="warning",
+                    message="Code execution is not configured. Set PY_TUTOR_EXECUTOR to docker.",
+                )
+            )
     return result
 
 
@@ -245,3 +264,100 @@ def _run_code_in_subprocess(code: str, result: AnalysisResult, *, timeout_second
                 message="The program raised an error when executed.",
             )
         )
+
+
+def _run_code_in_docker(code: str, result: AnalysisResult, *, timeout_seconds: float) -> None:
+    with tempfile.TemporaryDirectory(prefix="python-tutor-") as tmp:
+        script = Path(tmp) / "learner_code.py"
+        script.write_text(code, encoding="utf-8")
+        image = os.getenv("PY_TUTOR_DOCKER_IMAGE", "python:3.12-slim")
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--memory",
+            os.getenv("PY_TUTOR_DOCKER_MEMORY", "128m"),
+            "--cpus",
+            os.getenv("PY_TUTOR_DOCKER_CPUS", "0.5"),
+            "--pids-limit",
+            os.getenv("PY_TUTOR_DOCKER_PIDS", "64"),
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=16m",
+            "-v",
+            f"{script}:/sandbox/main.py:ro",
+            image,
+            "python",
+            "/sandbox/main.py",
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except FileNotFoundError:
+            result.diagnostics.append(
+                Diagnostic(
+                    category="execution-unavailable",
+                    severity="warning",
+                    message="Docker is not installed or is not on PATH, so sandboxed execution could not run.",
+                )
+            )
+            return
+        except subprocess.TimeoutExpired:
+            result.traceback = f"Code timed out after {timeout_seconds:.1f} seconds in the Docker sandbox."
+            result.diagnostics.append(
+                Diagnostic(
+                    category="timeout",
+                    severity="error",
+                    message="The program did not finish before the sandbox timeout.",
+                )
+            )
+            return
+
+    result.stdout = completed.stdout
+    result.stderr = completed.stderr
+    if completed.returncode != 0:
+        docker_problem = completed.stderr or completed.stdout
+        if _looks_like_docker_problem(docker_problem):
+            result.diagnostics.append(
+                Diagnostic(
+                    category="execution-unavailable",
+                    severity="warning",
+                    message=(
+                        "Docker sandbox execution could not start. Make sure Docker Desktop is running "
+                        "and the Python image is available."
+                    ),
+                )
+            )
+            result.traceback = docker_problem
+            return
+        result.traceback = completed.stderr or f"Process exited with code {completed.returncode}."
+        result.diagnostics.append(
+            Diagnostic(
+                category="runtime",
+                severity="error",
+                message="The program raised an error inside the Docker sandbox.",
+            )
+        )
+
+
+def _looks_like_docker_problem(message: str) -> bool:
+    lowered = message.lower()
+    return any(
+        phrase in lowered
+        for phrase in (
+            "cannot connect to the docker daemon",
+            "error during connect",
+            "pull access denied",
+            "manifest unknown",
+            "image operating system",
+            "docker daemon",
+        )
+    )

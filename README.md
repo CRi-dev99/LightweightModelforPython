@@ -6,7 +6,7 @@ The app has no required third-party dependencies. It runs with Python's standard
 
 - A browser UI with a code editor, learner question box, and sectioned review output.
 - Static Python checks using `ast`.
-- Optional local execution checks with a timeout.
+- Automatic execution checks in a timed Docker sandbox.
 - A pluggable inference adapter.
 - A deterministic rule-based fallback when no local model server is running.
 - JSONL review-example storage for future LoRA/fine-tuning data.
@@ -44,16 +44,40 @@ python app.py
 
 This is designed for local/open tooling. `gpt-oss` weights are not served through the OpenAI API or ChatGPT.
 
-## Optional Execution Checks
+## Sandboxed Execution
 
-Code execution is disabled unless the server environment explicitly opts in:
+Every review attempts to run the learner's code in a timed Docker sandbox. Install and start Docker Desktop before reviewing code if you want runtime tracebacks.
+
+The default sandbox uses:
+
+- `--network none`
+- `--memory 128m`
+- `--cpus 0.5`
+- `--pids-limit 64`
+- `--read-only`
+- a small `/tmp` filesystem
+- a 3-second timeout from the reviewer
+
+The default Docker image is:
 
 ```powershell
-$env:PY_TUTOR_ENABLE_EXEC = "1"
+python:3.12-slim
+```
+
+You can pre-download it with:
+
+```powershell
+docker pull python:3.12-slim
+```
+
+For local development tests only, you can choose the lightweight subprocess executor:
+
+```powershell
+$env:PY_TUTOR_EXECUTOR = "subprocess"
 python app.py
 ```
 
-Execution runs snippets in an isolated subprocess with a short timeout. Treat it as a local learning aid, not a production-grade sandbox.
+Use Docker for classroom or learner-facing use.
 
 ## Tests
 

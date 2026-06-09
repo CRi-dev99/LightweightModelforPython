@@ -39,9 +39,13 @@ class AnalysisTests(unittest.TestCase):
         self.assertTrue(result.syntax_ok)
 
     def test_runtime_traceback_when_enabled(self) -> None:
-        result = analyze_code("print(missing_name)", run_code=True)
+        result = analyze_code("print(missing_name)", run_code=True, executor="subprocess")
         self.assertIn("runtime", {item.category for item in result.diagnostics})
         self.assertIsNotNone(result.traceback)
+
+    def test_unconfigured_executor_reports_warning(self) -> None:
+        result = analyze_code("print('hello')", run_code=True, executor="none")
+        self.assertIn("execution-unavailable", {item.category for item in result.diagnostics})
 
 
 if __name__ == "__main__":

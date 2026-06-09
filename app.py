@@ -45,7 +45,7 @@ class TutorHandler(BaseHTTPRequestHandler):
         data = self._read_json()
         code = str(data.get("code", ""))
         question = str(data.get("question", ""))
-        run_code = bool(data.get("run_code", False)) and os.getenv("PY_TUTOR_ENABLE_EXEC") == "1"
+        run_code = True
 
         if len(code) > 20_000:
             return self._send_json({"error": "Code is too long for this local reviewer."}, status=413)

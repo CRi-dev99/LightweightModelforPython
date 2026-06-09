@@ -16,14 +16,13 @@ let lastReview = null;
 reviewButton.addEventListener("click", async () => {
   const code = document.querySelector("#codeInput").value;
   const question = document.querySelector("#questionInput").value;
-  const runCode = document.querySelector("#runCode").checked;
 
-  setBusy(true, "Reviewing code...");
+  setBusy(true, "Reviewing code in the sandbox...");
   try {
     const response = await fetch("/api/review", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, question, run_code: runCode }),
+      body: JSON.stringify({ code, question }),
     });
     const payload = await response.json();
     if (!response.ok) {

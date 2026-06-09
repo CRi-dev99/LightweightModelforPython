@@ -32,9 +32,13 @@ class RuleBasedReviewer:
 
     def review(self, *, code: str, question: str, analysis: AnalysisResult) -> dict[str, str]:
         diagnostics = analysis.diagnostics[:3]
+        question_focus = _question_focus(question, diagnostics[0] if diagnostics else None)
         if not diagnostics:
             return {
-                "what_went_wrong": "I do not see a definite error from the automated checks.",
+                "what_went_wrong": _with_question_focus(
+                    "I do not see a definite error from the automated checks.",
+                    question_focus,
+                ),
                 "why_it_happens": (
                     "The syntax is valid, and there are no obvious beginner-level warnings. "
                     "That does not prove the logic is perfect, but it is a good sign."
@@ -49,7 +53,7 @@ class RuleBasedReviewer:
 
         primary = diagnostics[0]
         return {
-            "what_went_wrong": _summarize_diagnostics(diagnostics),
+            "what_went_wrong": _with_question_focus(_summarize_diagnostics(diagnostics), question_focus),
             "why_it_happens": _explain(primary),
             "hint": _hint(primary),
             "improvement": _improvement(primary),
@@ -128,51 +132,170 @@ def _summarize_diagnostics(diagnostics: list[Diagnostic]) -> str:
     return " ".join(parts)
 
 
+def _question_focus(question: str, primary: Diagnostic | None) -> str:
+    cleaned = " ".join(question.lower().strip().split())
+    if not cleaned:
+        return ""
+
+    if any(phrase in cleaned for phrase in ("why", "crash", "error", "not work", "isn't working", "is not working")):
+        if primary is None:
+            return "Answer to your question: the automated checks did not find a clear crash or error, so the next step is to test whether the output matches what you expected."
+        if primary.category == "syntax":
+            return "Answer to your question: it fails before running because Python cannot parse the code yet."
+        if primary.category in {"runtime", "undefined-name", "loop-boundary", "timeout"}:
+            return "Answer to your question: it breaks because the running code reaches a value or name that Python cannot use safely."
+        if primary.category == "execution-unavailable":
+            return "Answer to your question: I can review the code statically, but the safe execution sandbox did not run."
+        return "Answer to your question: the code may run, but this pattern can still make the program harder to reason about."
+
+    if any(phrase in cleaned for phrase in ("what did i do wrong", "where did i go wrong", "mistake", "wrong")):
+        if primary is None:
+            return "Answer to your question: I do not see a definite mistake from the automated checks."
+        line = f" on line {primary.line}" if primary.line else ""
+        return f"Answer to your question: the first thing to fix is the {primary.category} issue{line}."
+
+    if any(phrase in cleaned for phrase in ("improve", "better", "cleaner", "style")):
+        if primary is None:
+            return "Answer to your question: focus on readability, small test cases, and names that explain the idea."
+        return "Answer to your question: fix the main issue first, then improve the code by making the intention easier to read."
+
+    if any(phrase in cleaned for phrase in ("correct", "right", "good")):
+        if primary is None:
+            return "Answer to your question: it looks reasonable from these checks, but you should still test a few inputs."
+        return "Answer to your question: it is not fully correct yet because there is at least one issue to fix first."
+
+    return "Answer to your question: start with the first issue below, because it is the most likely to affect the result."
+
+
+def _with_question_focus(message: str, question_focus: str) -> str:
+    if not question_focus:
+        return message
+    return f"{question_focus} {message}"
+
+
 def _explain(item: Diagnostic) -> str:
     explanations = {
-        "syntax": "Python could not parse the code, so it stops before running anything.",
-        "runtime": "The code starts running, but something goes wrong while Python is executing it.",
-        "undefined-name": "Python needs a name to be assigned or imported before you can read from it.",
-        "loop-boundary": "Indexes stop one before the collection length, so adding 1 often creates an off-by-one error.",
-        "mutable-default": "Default argument values are created once, not each time the function is called.",
-        "python-idiom": "The code may work, but Python has a clearer common pattern for this case.",
-        "structure": "Long top-level snippets become harder to test and reuse as they grow.",
-        "timeout": "A loop or blocking operation may be preventing the program from finishing.",
+        "syntax": (
+            "Python reads your program before it runs it. A syntax error means Python could not understand "
+            "the shape of the code, so none of the later lines get a chance to execute. The reported line is "
+            "the place where Python became confused, but the real cause can be just before it."
+        ),
+        "runtime": (
+            "The code was valid enough to start, but it failed while running. Runtime errors usually happen "
+            "when a value is different from what the programmer expected, such as a missing name, a wrong type, "
+            "or an index that is outside a list."
+        ),
+        "undefined-name": (
+            "Python keeps track of names that have been assigned, imported, or built in. When it reaches this "
+            "line, it cannot find that name in the current scope. That usually means a spelling mismatch, a "
+            "variable created later than it is used, or a value that only exists inside another function/block."
+        ),
+        "loop-boundary": (
+            "List indexes start at 0 and end at length minus 1. For a three-item list, the valid indexes are "
+            "0, 1, and 2. If a loop produces 3 as an index, Python tries to access a position that does not "
+            "exist, which commonly leads to an off-by-one error."
+        ),
+        "mutable-default": (
+            "Default argument values are created once when Python defines the function, not each time the "
+            "function is called. A default list, dict, or set can therefore keep old values from previous "
+            "calls, which surprises beginners because it feels like the function is remembering too much."
+        ),
+        "python-idiom": (
+            "The code may work, but Python has a clearer common pattern for this situation. Idioms matter "
+            "because they make your intention easier for other Python programmers to recognize quickly."
+        ),
+        "structure": (
+            "Long top-level snippets become harder to test because every line runs at once. A small function "
+            "lets you name one idea, pass in test values, and check the result without rerunning unrelated code."
+        ),
+        "timeout": (
+            "The program did not finish in time. This often means a loop condition never becomes false, the "
+            "code is waiting for input, or the program is doing much more work than expected."
+        ),
+        "execution-unavailable": (
+            "The reviewer is configured to execute learner code only inside a timed Docker sandbox. Docker "
+            "isolation keeps the code away from your normal machine environment, but it also means Docker "
+            "Desktop must be installed, running, and able to use the selected Python image."
+        ),
     }
     return explanations.get(item.category, "This is a useful place to slow down and check your assumption.")
 
 
 def _hint(item: Diagnostic) -> str:
     hints = {
-        "syntax": "Look just before the reported line too; missing punctuation is often on the previous line.",
-        "runtime": "Read the last line of the traceback first, then work upward to find your code line.",
-        "undefined-name": "Check spelling, then check whether the variable is assigned before this line runs.",
-        "loop-boundary": "Print the index values your loop produces and compare them with the valid indexes.",
-        "mutable-default": "Use `None` as the default, then create a new list or dict inside the function.",
-        "python-idiom": "Ask whether you are checking emptiness, not the exact length.",
-        "structure": "Try naming the repeated idea as a function with one clear input and output.",
-        "timeout": "Look for a loop condition that never changes or input code waiting forever.",
+        "syntax": (
+            "Check the line above the error first, then the reported line. Look for a missing colon, bracket, "
+            "quote, comma, or indentation change."
+        ),
+        "runtime": (
+            "Read the last line of the traceback first. Then find the line from your file and ask: what value "
+            "did this line expect, and what value did it actually receive?"
+        ),
+        "undefined-name": (
+            "Check the exact spelling, then search upward in the code. You should be able to point to the line "
+            "where this name first gets a value before it is used here."
+        ),
+        "loop-boundary": (
+            "Print or write down the index values your loop produces. Compare them with the real valid indexes "
+            "for the list, especially the final value."
+        ),
+        "mutable-default": (
+            "Use `None` as the default, then create a new list or dict inside the function. This gives each call "
+            "its own fresh object."
+        ),
+        "python-idiom": (
+            "Ask what idea you are expressing. If the idea is emptiness, Python usually prefers `if not items:` "
+            "over checking the exact length."
+        ),
+        "structure": (
+            "Try naming the repeated idea as a function with one clear input and one clear output. Then test the "
+            "function with a tiny example."
+        ),
+        "timeout": (
+            "Look for a loop variable that never changes, a condition that always stays true, or code waiting "
+            "for input."
+        ),
+        "execution-unavailable": "Start Docker Desktop, then review again. If needed, pull the image with `docker pull python:3.12-slim`.",
     }
     return hints.get(item.category, "Test one tiny case and trace the value after each line.")
 
 
 def _improvement(item: Diagnostic) -> str:
     if item.category == "undefined-name":
-        return "Use consistent variable names and introduce each variable close to where it is first needed."
+        return (
+            "Use consistent variable names and introduce each variable close to where it is first needed. "
+            "A good habit is to read the code from top to bottom and make sure every name already has a value."
+        )
     if item.category == "loop-boundary":
-        return "Prefer looping directly over items when you do not need the index: `for item in items:`."
+        return (
+            "Prefer looping directly over items when you do not need the index: `for item in items:`. If you do "
+            "need the index, use `range(len(items))` and remember that the last index is `len(items) - 1`."
+        )
     if item.category == "mutable-default":
-        return "Write `def fn(items=None):` and set `items = []` inside when it is `None`."
+        return (
+            "Write `def fn(items=None):` and set `items = []` inside when it is `None`. This pattern separates "
+            "the idea of 'no value was provided' from the actual list you want to work with."
+        )
     if item.category == "syntax":
-        return "Fix the parse error first, then run the code again before changing the logic."
-    return "Make one small change, rerun, and confirm whether the output moved closer to your expectation."
+        return (
+            "Fix the parse error first, then run the code again before changing the logic. Syntax errors can "
+            "hide other problems, so solve them one at a time."
+        )
+    if item.category == "execution-unavailable":
+        return "Keep the Docker executor enabled for safer classroom use instead of running learner code directly on your machine."
+    return (
+        "Make one small change, rerun, and confirm whether the output moved closer to your expectation. "
+        "This keeps debugging focused instead of changing several things at once."
+    )
 
 
 def _try_next(item: Diagnostic) -> str:
     if item.category == "syntax":
-        return "After fixing the syntax, add one print statement to confirm the first important value."
+        return "After fixing the syntax, add one print statement to confirm the first important value before moving on."
     if item.category == "runtime":
-        return "Reproduce the error with the smallest input that still fails, then inspect that one case."
+        return "Reproduce the error with the smallest input that still fails, then inspect the values on that one line."
     if item.category == "loop-boundary":
-        return "Write the valid indexes for a three-item list on paper, then compare them with your loop."
-    return "Explain what each line should do in plain English, then run the code and compare."
+        return "Write the valid indexes for a three-item list on paper, then compare them with the numbers your loop creates."
+    if item.category == "execution-unavailable":
+        return "Open Docker Desktop, wait until it says it is running, then press Review again."
+    return "Explain what each line should do in plain English, then run the code and compare that explanation with the result."
